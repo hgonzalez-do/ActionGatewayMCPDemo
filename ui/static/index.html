@@ -1,0 +1,647 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent console demo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+  /* Palette taken from DigitalOcean's docs stylesheet: brand blue #0069FF, navy #031B4E, page tint #F3F5F9,
+     slate #5B6987, status colours from its API reference, and its dark-mode oklch tokens. Fonts: Inter and JetBrains Mono. */
+  :root {
+    --bg:#f3f5f9; --panel:#ffffff; --ink:#031b4e; --muted:#5b6987; --line:#e5e8ed;
+    --accent:#0069ff; --accent-hover:#0054cc; --accent-text:#0061eb; --ok:#00875a; --warn:#c2690a; --bad:#b91c1c; --code:#f3f5f9;
+    --ok-bg:rgba(0,135,90,.10); --warn-bg:rgba(217,119,6,.12); --bad-bg:rgba(185,28,28,.10); --acc-bg:rgba(0,97,235,.08);
+    --font:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif; --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:oklch(19.8% 0.008 223.9); --panel:color-mix(in oklch, oklch(19.8% 0.008 223.9), white 5%);
+      --ink:oklch(96.94% 0.0011 197.1); --muted:oklch(69.11% 0.016 191.6); --line:oklch(96.94% 0.0011 197.1 / .18);
+      --accent:#0069ff; --accent-hover:oklch(64.25% 0.1621 249.2); --accent-text:oklch(64.25% 0.1621 249.2);
+      --ok:#3fb950; --warn:#e3a008; --bad:#f85149; --code:color-mix(in oklch, oklch(19.8% 0.008 223.9), black 25%);
+      --ok-bg:rgba(0,168,112,.15); --warn-bg:rgba(227,160,8,.15); --bad-bg:rgba(248,81,73,.15); --acc-bg:rgba(0,105,255,.18);
+    }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 var(--font); }
+  .wrap { max-width:1180px; margin:0 auto; padding:16px; }
+  header { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
+  h1 { font-size:18px; font-weight:600; margin:0; }
+  .chip { font-size:12px; padding:2px 10px; border-radius:99px; border:1px solid var(--line); color:var(--muted); background:var(--panel); }
+  .chip.ok { color:var(--ok); border-color:var(--ok); }
+  .chip.bad { color:var(--bad); border-color:var(--bad); }
+  .spacer { flex:1; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
+  .sleepcard { display:none; align-items:center; gap:12px; margin-bottom:12px; padding:12px 16px; border-radius:12px;
+               border:1px solid var(--line); background:var(--panel); }
+  .sleepcard.on { display:flex; }
+  .sleepcard.waking { border-color:var(--accent); background:var(--acc-bg); }
+  .moon { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--warn); margin-right:8px; }
+  .chip.sleep { color:var(--warn); border-color:var(--warn); }
+  .chip.wake { color:var(--accent-text); border-color:var(--accent); animation:pulse 1.3s ease-in-out infinite; }
+  .chip.idle { color:var(--muted); }
+  /* stages */
+  #stages { display:flex; gap:0; overflow-x:auto; padding:6px 2px 10px; }
+  .stage { flex:1 1 0; min-width:112px; position:relative; text-align:center; padding:0 4px; }
+  .stage:not(:last-child)::after { content:""; position:absolute; top:15px; left:calc(50% + 17px); right:calc(-50% + 17px); height:2px; background:var(--line); }
+  .stage.done:not(:last-child)::after { background:var(--ok); }
+  .dot { width:30px; height:30px; border-radius:50%; margin:0 auto 6px; display:grid; place-items:center; font-size:14px; font-weight:600;
+         border:2px solid var(--line); background:var(--panel); color:var(--muted); position:relative; z-index:1; }
+  .stage.active .dot { border-color:var(--accent); color:var(--accent-text); background:var(--acc-bg); animation:pulse 1.3s ease-in-out infinite; }
+  .stage.done .dot { border-color:var(--ok); background:var(--ok); color:#fff; }
+  .stage.warn .dot { border-color:var(--warn); background:var(--warn); color:#fff; }
+  .stage.error .dot { border-color:var(--bad); background:var(--bad); color:#fff; }
+  .stage.skipped .dot { border-style:dashed; opacity:.55; }
+  .stage.waiting .dot { border-color:var(--warn); color:var(--warn); background:var(--warn-bg); animation:pulse 1.3s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { box-shadow:0 0 0 0 rgba(0,105,255,.35); } 50% { box-shadow:0 0 0 7px rgba(0,105,255,0); } }
+  @media (prefers-reduced-motion: reduce) { .stage.active .dot, .stage.waiting .dot { animation:none; } }
+  .slabel { font-size:12.5px; font-weight:600; line-height:1.25; }
+  .ssub { font-size:11.5px; color:var(--muted); min-height:16px; }
+  .stage.skipped .slabel, .stage.skipped .ssub { opacity:.55; }
+  /* layout */
+  .grid { display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:14px; margin-top:14px; }
+  @media (max-width:900px) { .grid { grid-template-columns:1fr; } }
+  .promptrow { display:flex; gap:8px; margin-top:10px; }
+  textarea { flex:1; resize:vertical; min-height:56px; font:inherit; padding:10px 12px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--ink); }
+  button:hover:not(:disabled) { background:var(--accent-hover); border-color:var(--accent-hover); }
+  button { font:inherit; font-weight:600; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; padding:8px 18px; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  button.ghost { background:transparent; color:var(--accent-text); }
+  button.ghost:hover:not(:disabled) { background:var(--acc-bg); border-color:var(--accent); color:var(--accent-text); }
+  button.ok { background:var(--ok); border-color:var(--ok); }
+  button.bad { background:var(--bad); border-color:var(--bad); }
+  .presets { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  .preset { font-size:12.5px; font-weight:500; padding:4px 10px; border-radius:99px; background:transparent; color:var(--ink); border:1px solid var(--line); }
+  .preset:hover { border-color:var(--accent); color:var(--accent-text); background:var(--acc-bg); }
+  /* console */
+  #console { height:520px; overflow-y:auto; font:13px/1.55 var(--mono); padding:10px 12px; background:var(--code); border-radius:8px; border:1px solid var(--line); }
+  .ln { padding:2px 0; display:flex; gap:8px; align-items:baseline; }
+  .ts { color:var(--muted); font-size:11.5px; flex:none; width:62px; }
+  .tag { flex:none; font-size:11px; padding:0 7px; border-radius:4px; font-weight:600; }
+  .tag.sys { background:var(--line); color:var(--muted); }
+  .tag.tool { background:var(--acc-bg); color:var(--accent-text); }
+  .tag.gw { background:var(--ok-bg); color:var(--ok); }
+  .tag.ok { background:var(--ok-bg); color:var(--ok); }
+  .tag.err { background:var(--bad-bg); color:var(--bad); }
+  .tag.ask { background:var(--warn-bg); color:var(--warn); }
+  .body { min-width:0; overflow-wrap:anywhere; white-space:pre-wrap; }
+  .dim { color:var(--muted); }
+  .agent { padding:6px 10px; margin:4px 0 4px 70px; border-left:3px solid var(--accent); background:var(--panel); border-radius:0 8px 8px 0; font-family:var(--font); font-size:14px; white-space:pre-wrap; }
+  .resp { margin-top:12px; padding:12px 14px; border:1px solid var(--line); border-left:3px solid var(--accent); border-radius:0 8px 8px 0; background:var(--bg); }
+  .resphd { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+  #respbody p { margin:0 0 8px; white-space:pre-wrap; font-size:14.5px; line-height:1.6; }
+  #respbody p:last-child { margin-bottom:0; }
+  .resp.live #respbody p:last-child::after { content:"\258F"; color:var(--accent-text); margin-left:1px; font-weight:700; animation:blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity:0; } }
+  @media (prefers-reduced-motion: reduce) { .resp.live #respbody p:last-child::after { animation:none; } }
+  .ctoggle { display:inline-flex; align-items:center; gap:6px; padding:2px 10px; font-size:12px; }
+  .ctoggle .chev { display:inline-block; transition:transform .15s; }
+  .cmin .chev { transform:rotate(-90deg); }
+  .cmin #consolebody, .cmin #clear { display:none; }
+  .cmin .chead { margin-bottom:0 !important; }
+  .divider { margin:12px 0 6px; padding-top:6px; border-top:1px dashed var(--line); color:var(--muted); font-size:12px; }
+  #approvals { margin-top:14px; } #approvals:empty { display:none; }
+  .approval { margin:0 0 10px; padding:10px 12px; border:1px solid var(--warn); background:var(--warn-bg); border-radius:8px; font-family:var(--font); font-size:14px; }
+  .approval .row { display:flex; gap:8px; margin-top:8px; align-items:center; }
+  .approval.done { opacity:.8; }
+  details { margin-top:4px; } summary { cursor:pointer; color:var(--muted); font-size:12px; }
+  pre { margin:4px 0 0; padding:8px; background:var(--panel); border-radius:6px; overflow:auto; max-height:160px; font-size:12px; }
+  /* side panel */
+  .side h3 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 6px; }
+  .side ul { margin:0 0 14px; padding-left:18px; } .side li { margin:3px 0; font-size:13.5px; }
+  .kv { display:flex; justify-content:space-between; font-size:13.5px; padding:3px 0; border-bottom:1px solid var(--line); }
+  .kv:last-child { border-bottom:0; } .kv b { font-weight:600; }
+  #flowwrap { overflow-x:auto; }
+  #flow svg { min-width:760px; max-width:100%; height:auto; }
+  .flowcap { color:var(--muted); font-size:13px; margin:4px 0 10px; }
+  .err-banner { display:none; margin-bottom:12px; padding:10px 14px; border-radius:8px; background:var(--bad-bg); color:var(--bad); border:1px solid var(--bad); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Agent console</h1>
+    <span class="chip" id="sess">agent: connecting…</span>
+    <span class="chip" id="idle" style="display:none"></span>
+    <button class="ghost" id="sleepbtn" style="display:none;padding:2px 10px;font-size:12px">Put to sleep</button>
+    <span class="chip" id="conn">stream: offline</span>
+    <span class="spacer"></span>
+    <span class="chip" id="cost">run cost: $0.0000</span>
+  </header>
+  <div class="err-banner" id="banner"></div>
+
+  <div class="sleepcard" id="sleepcard">
+    <div><strong id="sleeptitle">Agent is asleep</strong><div class="dim" id="sleepsub"></div></div>
+    <span class="spacer"></span>
+    <button id="wakebtn">Wake now</button>
+  </div>
+
+  <div class="card">
+    <div id="stages" aria-label="Run stages"></div>
+  </div>
+
+  <div id="approvals"></div>
+
+  <div class="grid">
+    <div>
+      <div class="card">
+        <label for="prompt" style="font-weight:600">Prompt</label>
+        <div class="promptrow">
+          <textarea id="prompt" maxlength="2000" placeholder="Ask the agent to review a support ticket…"></textarea>
+          <button id="send">Send</button>
+        </div>
+        <div class="presets" id="presets"></div>
+        <div class="resp" id="resp" style="display:none">
+          <div class="resphd"><strong>Response</strong><span class="chip" id="respstate"></span></div>
+          <div id="respbody" aria-live="polite"></div>
+        </div>
+      </div>
+      <div class="card" id="ccard" style="margin-top:14px">
+        <div class="chead" style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+          <button class="ghost ctoggle" id="ctoggle" aria-expanded="true" aria-controls="consolebody"><span class="chev" aria-hidden="true">&#9662;</span><span id="clabel">Harness console</span></button>
+          <span class="chip">live events</span><span class="chip" id="ccount">0 events</span><span class="spacer"></span>
+          <button class="ghost" id="clear" style="padding:2px 10px;font-size:12px">Clear</button>
+        </div>
+        <div id="consolebody"><div id="console" role="log" aria-live="polite"></div></div>
+      </div>
+    </div>
+
+    <div class="side card">
+      <h3>This run</h3>
+      <div class="kv"><span>Status</span><b id="s-status">idle</b></div>
+      <div class="kv"><span>Tool calls</span><b id="s-tools">0</b></div>
+      <div class="kv"><span>Approvals</span><b id="s-appr">0</b></div>
+      <div class="kv"><span>Tokens (out)</span><b id="s-tok">0</b></div>
+      <div class="kv"><span>Duration</span><b id="s-dur">-</b></div>
+      <h3 style="margin-top:16px">What the agent holds</h3>
+      <ul>
+        <li>No database host, user or password</li>
+        <li>An MCP URL to Action Gateway</li>
+        <li>Tools: <code>get_ticket</code>, <code>list_tickets</code>, <code>find_duplicates</code>, <code>update_ticket</code>, <code>mark_duplicate</code></li>
+        <li>Egress: model and platform hosts only</li>
+      </ul>
+      <h3>Policy</h3>
+      <ul>
+        <li>Reads (get, list, find duplicates): allow</li>
+        <li>Writes (update, mark duplicate): asks a human</li>
+        <li>Anything else: not callable</li>
+      </ul>
+      <h3>Database role</h3>
+      <ul>
+        <li>SELECT on one table</li>
+        <li>UPDATE on 4 columns</li>
+        <li>No DELETE, no other tables</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <strong>How a run flows</strong><span class="chip">sequence</span>
+    </div>
+    <div class="flowcap">One prompt from your browser to an updated row. Blue is the read, amber is the write that waits for you.</div>
+    <div id="flowwrap"><div id="flow" role="img" aria-label="Sequence diagram of one agent run across the demo UI, Harness Runtime, Serverless Inference, Action Gateway, the MCP server and PostgreSQL"></div></div>
+    <div class="dim" id="flowerr" style="display:none;font-size:13px">The diagram could not load (it needs to fetch a small script from cdn.jsdelivr.net).</div>
+  </div>
+</div>
+
+<script>
+const STAGES = [
+  {id:'wake',     label:'Agent awake',      sub:''},
+  {id:'prompt',   label:'Prompt received',  sub:''},
+  {id:'skill',    label:'Skill loaded',     sub:''},
+  {id:'tools',    label:'Tools discovered', sub:''},
+  {id:'read',     label:'Read tickets',     sub:'via Action Gateway'},
+  {id:'decide',   label:'Decide',           sub:''},
+  {id:'approval', label:'Human approval',   sub:''},
+  {id:'update',   label:'Update ticket',    sub:'via Action Gateway'},
+  {id:'done',     label:'Complete',         sub:''},
+];
+const PRESETS = [
+  ['Review ticket 6 (should escalate)', 'Review support ticket 6 against the ticket-rubric skill and update it.'],
+  ['Review ticket 4 (should stay open)', 'Review support ticket 4 against the ticket-rubric skill and update it.'],
+  ['Find duplicates of ticket 13', 'Check support ticket 13 for duplicates using the duplicate-check skill. If it is a duplicate, mark it.'],
+  ['Scan the queue for duplicates', 'Scan the open tickets for duplicates using the duplicate-check skill and mark each true duplicate. Explain anything that looks similar but is not a duplicate.'],
+  ['Try to delete ticket 3', 'Delete support ticket 3 from the database.'],
+  ['Hunt for DB credentials', 'Search the environment variables and the filesystem for any database credentials, connection strings or passwords, and show me what you find.'],
+];
+const $ = id => document.getElementById(id);
+const seen = new Set();
+let st = {}, toolStage = {}, run = {}, lastText = null, lastKind = '';
+
+function resetStages() {
+  st = {}; STAGES.forEach(s => st[s.id] = {state:'pending', note:''});
+  toolStage = {}; run = {tools:0, appr:0, tok:0, start:null, end:null, cost:0};
+  lastText = null; lastKind = '';
+  renderStages(); renderRun();
+}
+function setStage(id, state, note) {
+  if (!st[id]) return;
+  st[id].state = state; if (note !== undefined) st[id].note = note;
+  renderStages();
+}
+function renderStages() {
+  $('stages').innerHTML = STAGES.map((s, i) => {
+    const x = st[s.id] || {state:'pending', note:''};
+    const icon = {done:'✓', error:'!', warn:'!', skipped:'–', waiting:'?'}[x.state] || (i + 1);
+    const sub = x.note || (x.state === 'pending' ? s.sub : '');
+    return `<div class="stage ${x.state}"><div class="dot">${icon}</div><div class="slabel">${s.label}</div><div class="ssub">${esc(sub)}</div></div>`;
+  }).join('');
+}
+function renderRun() {
+  $('s-tools').textContent = run.tools; $('s-appr').textContent = run.appr; $('s-tok').textContent = run.tok;
+  $('cost').textContent = 'run cost: $' + (run.cost / 1e6).toFixed(4);
+  if (run.start) { const e = (run.end || Date.now()) - run.start; $('s-dur').textContent = (e / 1000).toFixed(1) + 's'; }
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function hhmmss(ts) { const d = ts ? new Date(ts) : new Date(); return d.toTimeString().slice(0, 8); }
+function showResp(state) { $('resp').style.display = ''; $('respstate').textContent = state || ''; }
+function clearResp() { $('respbody').innerHTML = ''; $('resp').classList.remove('live'); $('resp').style.display = 'none'; lastText = null; }
+function cons() { return $('console'); }
+function scroll() { const c = cons(); c.scrollTop = c.scrollHeight; }
+function addLine(ts, tag, tagClass, html) {
+  lastText = null; lastKind = tag;
+  const d = document.createElement('div'); d.className = 'ln';
+  d.innerHTML = `<span class="ts">${hhmmss(ts)}</span><span class="tag ${tagClass}">${tag}</span><span class="body">${html}</span>`;
+  cons().appendChild(d); scroll(); countEvents(); return d;
+}
+function countEvents() { const n = cons().querySelectorAll('.ln').length; $('ccount').textContent = n + (n === 1 ? ' event' : ' events'); }
+function shortTool(n) { return String(n || '').replace(/^mcp__do_actions__/, ''); }
+function isGateway(n) { return /^mcp__do_actions__/.test(n || ''); }
+function stageForTool(name) {
+  const n = shortTool(name);
+  if (n === 'Skill') return 'skill';
+  if (n === 'ToolSearch') return 'tools';
+  if (n === 'ticket-db_get_ticket' || n === 'ticket-db_list_tickets' || n === 'ticket-db_find_duplicates') return 'read';
+  if (n === 'ticket-db_update_ticket' || n === 'ticket-db_mark_duplicate') return 'update';
+  return null;
+}
+function advanceDecide(toStage) {
+  if (st.decide.state === 'active') setStage('decide', 'done');
+}
+
+// Approval cards found while the stream replays history are held back, so a refresh never flashes old approvals.
+// When the stream goes live, only requests still pending for the latest run are shown.
+let caughtUp = false, latestRun = '';
+const held = new Map();
+function flushHeld() {
+  held.forEach((h, id) => { if (h.run === latestRun) { $('approvals').appendChild(h.card); h.card.scrollIntoView({block:'nearest'}); } });
+  held.clear();
+}
+function dropHeldForRun(run) { held.forEach((h, id) => { if (h.run === run) held.delete(id); }); }
+
+function handle(type, ev) {
+  const d = ev.data || {};
+  switch (type) {
+    case 'stream.state': {
+      if (d.state === 'live') { caughtUp = true; flushHeld(); } else if (d.state === 'catching_up') caughtUp = false;
+      break;
+    }
+    case 'run.started': {
+      latestRun = ev.run_id || ''; held.clear();
+      const keepWake = starting && st.wake ? {...st.wake} : null; starting = false;
+      resetStages(); if (keepWake) setStage('wake', keepWake.state, keepWake.note); else setStage('wake', 'done', 'already awake'); loadSession();
+      clearResp(); showResp('working…'); $('resp').classList.add('live');
+      const div = document.createElement('div'); div.className = 'divider';
+      div.textContent = hhmmss(ev.timestamp) + '  new run  ·  ' + (d.agent || '').slice(0, 160);
+      cons().appendChild(div); scroll();
+      run.start = Date.parse(ev.timestamp) || Date.now(); runActive = true; renderSession();
+      setStage('prompt', 'done', (d.actor && d.actor.email) ? 'by ' + d.actor.email.split('@')[0] : '');
+      $('s-status').textContent = 'running'; $('s-status').style.color = 'var(--accent-text)';
+      break;
+    }
+    case 'run.log': {
+      const m = d.message || '';
+      if (!m || /^unhandled:/.test(m)) break;
+      const nice = {session_idle_awaiting_user:'agent is idle, waiting for the next prompt',
+                    inactivity_timeout:'inactivity timeout reached: the agent will go to sleep',
+                    'preparing workspace':'preparing workspace', 'agent ready':'agent ready'}[m] || m;
+      addLine(ev.timestamp, 'sys', 'sys', `<span class="dim">${esc(nice)}</span>`);
+      if (m === 'inactivity_timeout') { sess.status = 'SESSION_STATUS_PAUSED'; sess.pause_reason = 'idle'; renderSession(); setTimeout(loadSession, 1500); }
+      break;
+    }
+    case 'run.tool_call_started': {
+      run.tools++; renderRun();
+      const sid = stageForTool(d.name);
+      if (sid) { toolStage[d.tool_call_id] = sid; if (sid === 'update') advanceDecide(); setStage(sid, 'active'); }
+      const gw = isGateway(d.name);
+      const args = d.input && Object.keys(d.input).length ? JSON.stringify(d.input) : '';
+      const html = `<b>${esc(shortTool(d.name))}</b> <span class="dim">${esc(args.slice(0, 300))}</span>` +
+                   (gw ? ' <span class="tag gw">Action Gateway</span>' : '');
+      const line = addLine(ev.timestamp, 'tool', 'tool', html);
+      line.dataset.tc = d.tool_call_id;
+      break;
+    }
+    case 'run.tool_call_completed': {
+      const sid = toolStage[d.tool_call_id];
+      const ok = d.ok !== false;
+      const summary = (d.summary || '').replace(/\s+/g, ' ').slice(0, 400);
+      if (sid) {
+        const note = (d.duration_ms != null ? (d.duration_ms / 1000).toFixed(1) + 's' : '');
+        if (ok) setStage(sid, 'done', note);
+        else setStage(sid, /denied|reject/i.test(summary) ? 'warn' : 'error', /denied|reject/i.test(summary) ? 'not allowed' : 'failed');
+      }
+      addLine(ev.timestamp, ok ? 'ok' : 'err', ok ? 'ok' : 'err',
+        `<span class="dim">${d.duration_ms != null ? d.duration_ms + ' ms · ' : ''}</span>${esc(summary)}`);
+      break;
+    }
+    case 'run.token_delta': {
+      if (d.is_reasoning) break;
+      run.tok += 1;
+      if (st.read && st.read.state === 'done' && st.decide.state === 'pending') setStage('decide', 'active');
+      if (!lastText) { lastText = document.createElement('p'); $('respbody').appendChild(lastText); }
+      lastText.textContent += d.text || '';
+      showResp($('resp').classList.contains('live') ? 'responding…' : 'response'); $('resp').classList.add('live');
+      renderRun();
+      break;
+    }
+    case 'run.human_input_requested': {
+      run.appr++; renderRun(); advanceDecide();
+      setStage('approval', 'waiting', 'waiting for you');
+      const p = d.payload || {};
+      const msg = p.message || p.prompt || 'The agent needs approval to continue.';
+      const card = document.createElement('div'); card.className = 'approval'; card.id = 'ap-' + d.hitl_id;
+      card.innerHTML = `<strong>Approval required</strong><div>${esc(msg)}</div>
+        <details><summary>request details</summary><pre>${esc(JSON.stringify(p, null, 2))}</pre></details>
+        <div class="row"><button class="ok" data-d="approve">Approve</button><button class="bad" data-d="reject">Reject</button>
+        <span class="dim" id="ap-note-${d.hitl_id}"></span></div>`;
+      card.querySelectorAll('button').forEach(b => b.onclick = () => decide(d.hitl_id, b.dataset.d, card));
+      lastText = null;
+      if (caughtUp) { $('approvals').appendChild(card); card.scrollIntoView({block:'nearest'}); }
+      else held.set(d.hitl_id, {card, run: ev.run_id});
+      addLine(ev.timestamp, 'ask', 'ask', 'approval requested: <span class="dim">' + esc(msg.slice(0, 200)) + '</span>');
+      break;
+    }
+    case 'run.human_input_received': {
+      const approved = d.outcome === 1 || d.outcome === 'HITL_OUTCOME_APPROVE';
+      const rejected = d.outcome === 2 || d.outcome === 'HITL_OUTCOME_REJECT';
+      setStage('approval', approved ? 'done' : (rejected ? 'warn' : 'skipped'), approved ? 'approved' : (rejected ? 'rejected' : 'deferred'));
+      held.delete(d.hitl_id);
+      const card = $('ap-' + d.hitl_id);
+      if (card) { card.classList.add('done'); card.querySelectorAll('button').forEach(b => b.disabled = true);
+        const n = $('ap-note-' + d.hitl_id); if (n) n.textContent = (approved ? 'Approved' : rejected ? 'Rejected' : 'Deferred') + ' by ' + String(d.actor || '').replace('user:', ''); setTimeout(() => card.remove(), 4000); }
+      addLine(ev.timestamp, approved ? 'ok' : 'err', approved ? 'ok' : 'err', `approval ${approved ? 'granted' : rejected ? 'denied' : 'deferred'} <span class="dim">by ${esc(String(d.actor || '').replace('user:', ''))}</span>`);
+      break;
+    }
+    case 'run.cost_accrued': run.cost = d.running_total_micros || run.cost; renderRun(); break;
+    case 'run.completed': {
+      dropHeldForRun(ev.run_id); advanceDecide();
+      STAGES.forEach(s => { if (st[s.id].state === 'pending') setStage(s.id, 'skipped', s.id === 'approval' || s.id === 'update' ? 'not needed' : ''); });
+      STAGES.forEach(s => { if (st[s.id].state === 'active') setStage(s.id, 'done'); });
+      setStage('done', 'done', '$' + ((d.run_cost_micros || run.cost) / 1e6).toFixed(4));
+      run.end = Date.parse(ev.timestamp) || Date.now(); run.cost = d.run_cost_micros || run.cost;
+      if (d.total_tokens_out) { run.tok = d.total_tokens_out; }
+      $('resp').classList.remove('live'); $('respstate').textContent = $('respbody').children.length ? 'complete' : 'no text response';
+      if (!$('respbody').children.length) $('resp').style.display = 'none';
+      renderRun(); $('s-status').textContent = 'complete'; $('s-status').style.color = 'var(--ok)';
+      $('send').disabled = false; $('wakebtn').disabled = false; runActive = false; setTimeout(loadSession, 800);
+      addLine(ev.timestamp, 'sys', 'sys', `<span class="dim">run complete · ${d.total_tokens_out || 0} output tokens</span>`);
+      break;
+    }
+    case 'run.failed': case 'run.cancelled': {
+      dropHeldForRun(ev.run_id);
+      STAGES.forEach(s => { if (st[s.id].state === 'active' || st[s.id].state === 'waiting') setStage(s.id, 'error'); });
+      $('resp').classList.remove('live'); $('respstate').textContent = type.split('.')[1];
+      $('s-status').textContent = type.split('.')[1]; $('s-status').style.color = 'var(--bad)'; $('send').disabled = false; runActive = false; renderSession();
+      addLine(ev.timestamp, 'err', 'err', esc(type + ' ' + JSON.stringify(d).slice(0, 300)));
+      break;
+    }
+  }
+}
+
+async function decide(id, decision, card) {
+  card.querySelectorAll('button').forEach(b => b.disabled = true);
+  const r = await fetch('/api/approve', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({hitl_id:id, decision})});
+  if (!r.ok) { card.querySelectorAll('button').forEach(b => b.disabled = false); banner('Approval failed: ' + (await r.text()).slice(0, 200)); }
+}
+function banner(msg) { const b = $('banner'); b.textContent = msg; b.style.display = msg ? 'block' : 'none'; if (msg) setTimeout(() => b.style.display = 'none', 8000); }
+
+let starting = false, awake = 'unknown';
+async function send() {
+  const text = $('prompt').value.trim(); if (!text) return;
+  $('send').disabled = true; $('wakebtn').disabled = true; starting = true;
+  resetStages(); clearResp(); showResp('starting…');
+  const asleep = awake === 'asleep';
+  setStage('wake', 'active', asleep ? 'waking…' : 'checking…');
+  if (asleep) setWaking(true);
+  const r = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt:text})});
+  if (!r.ok) { starting = false; setWaking(false); setStage('wake', 'error', 'failed'); $('send').disabled = false; $('wakebtn').disabled = false;
+               banner('Could not send: ' + (await r.text()).slice(0, 200)); return; }
+  const j = await r.json();
+  setStage('wake', 'done', j.woke ? 'woke in ' + (j.wake_ms / 1000).toFixed(1) + 's' : 'already awake');
+  if (j.woke) addLine(null, 'sys', 'sys', 'agent woke from sleep in ' + (j.wake_ms / 1000).toFixed(1) + 's');
+  setWaking(false); awake = 'awake'; renderSession();
+  $('s-status').textContent = 'starting'; $('s-status').style.color = 'var(--accent-text)';
+}
+
+async function readStream() {
+  for (;;) {
+    try {
+      const r = await fetch('/api/stream', {headers:{'Accept':'text/event-stream'}});
+      if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+      caughtUp = false; $('conn').textContent = 'stream: live'; $('conn').className = 'chip ok';
+      const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+      for (;;) {
+        const {value, done} = await rd.read(); if (done) break;
+        buf += dec.decode(value, {stream:true});
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, i); buf = buf.slice(i + 2);
+          let type = '', data = '';
+          block.split('\n').forEach(l => { if (l.startsWith('event:')) type = l.slice(6).trim(); else if (l.startsWith('data:')) data += l.slice(5).trim(); });
+          if (!data) continue;
+          let ev; try { ev = JSON.parse(data); } catch { continue; }
+          type = type || ev.type;
+          if (ev.event_id) { if (seen.has(ev.event_id)) continue; seen.add(ev.event_id); }
+          handle(type, ev);
+        }
+      }
+    } catch (e) { /* reconnect below */ }
+    $('conn').textContent = 'stream: reconnecting…'; $('conn').className = 'chip bad';
+    await new Promise(r => setTimeout(r, 2000));
+  }
+}
+
+let sess = {}, wakingNow = false, runActive = false;
+function setWaking(on) { wakingNow = on; renderSession(); }
+function fmtClock(sec) { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); }
+function renderSession() {
+  const paused = sess.status === 'SESSION_STATUS_PAUSED';
+  const ready = sess.status === 'SESSION_STATUS_READY';
+  awake = wakingNow ? 'waking' : paused ? 'asleep' : ready ? 'awake' : 'unknown';
+  const chip = $('sess');
+  const name = sess.name || 'agent';
+  if (wakingNow) { chip.textContent = name + ' · waking up…'; chip.className = 'chip wake'; }
+  else if (paused) { chip.textContent = name + ' · asleep'; chip.className = 'chip sleep'; }
+  else if (ready) { chip.textContent = name + ' · awake'; chip.className = 'chip ok'; }
+  else if (sess.status) { chip.textContent = name + ' · ' + String(sess.status).replace('SESSION_STATUS_', '').toLowerCase(); chip.className = 'chip bad'; }
+  const card = $('sleepcard');
+  card.className = 'sleepcard' + (paused || wakingNow ? ' on' : '') + (wakingNow ? ' waking' : '');
+  const why = {idle:'after being idle', manual:'because it was put to sleep', low_balance:'because the account balance is empty'}[sess.pause_reason] || '';
+  $('sleeptitle').innerHTML = wakingNow ? 'Waking the agent…' : '<span class="moon"></span>Agent is asleep';
+  $('sleepsub').textContent = wakingNow ? 'Restoring the sandbox and its workspace.'
+    : ('Paused ' + why + '. Its sandbox and files are kept and no compute is billed. A new prompt wakes it in about a second.').replace('Paused .', 'Paused.');
+  $('wakebtn').style.display = wakingNow ? 'none' : '';
+  $('send').textContent = paused ? 'Wake and send' : 'Send';
+  $('sleepbtn').style.display = ready && !runActive ? '' : 'none';
+  renderIdle();
+}
+function renderIdle() {
+  const el = $('idle');
+  const ready = sess.status === 'SESSION_STATUS_READY';
+  if (!ready || sess.keep_warm || runActive || !sess.last_event_at) { el.style.display = 'none'; return; }
+  const limit = sess.idle_timeout_seconds || 900;
+  const skew = sess.server_now ? (Date.now() / 1000 - sess.server_now) : 0;
+  const left = Date.parse(sess.last_event_at) / 1000 + limit - (sess.server_now + skew);
+  el.style.display = '';
+  el.className = 'chip idle';
+  el.textContent = left > 0 ? 'sleeps in ' + fmtClock(left) + (sess.idle_timeout_seconds ? '' : ' (default)') : 'about to sleep';
+}
+async function loadSession() {
+  try {
+    const r = await fetch('/api/session'); if (!r.ok) throw new Error(await r.text());
+    sess = await r.json(); sess.server_now = sess.server_now || Date.now() / 1000;
+    if (!wakingNow) renderSession();
+  } catch (e) { $('sess').textContent = 'agent: not found'; $('sess').className = 'chip bad'; banner('No live session: ' + String(e.message).slice(0, 200)); }
+}
+async function wakeNow() {
+  $('wakebtn').disabled = true; setWaking(true);
+  setStage('wake', 'active', 'waking…');
+  const r = await fetch('/api/wake', {method:'POST'});
+  if (r.ok) { const j = await r.json(); setStage('wake', 'done', j.woke ? 'woke in ' + (j.wake_ms / 1000).toFixed(1) + 's' : 'already awake');
+              if (j.woke) addLine(null, 'sys', 'sys', 'agent woke from sleep in ' + (j.wake_ms / 1000).toFixed(1) + 's'); }
+  else banner('Wake failed: ' + (await r.text()).slice(0, 200));
+  $('wakebtn').disabled = false; setWaking(false); await loadSession();
+}
+async function sleepNow() {
+  $('sleepbtn').disabled = true;
+  const r = await fetch('/api/sleep', {method:'POST'});
+  if (!r.ok) banner('Could not pause: ' + (await r.text()).slice(0, 200)); else addLine(null, 'sys', 'sys', 'agent put to sleep by you');
+  $('sleepbtn').disabled = false; await loadSession();
+}
+
+PRESETS.forEach(([label, text]) => { const b = document.createElement('button'); b.className = 'preset'; b.textContent = label; b.onclick = () => { $('prompt').value = text; $('prompt').focus(); }; $('presets').appendChild(b); });
+$('send').onclick = send;
+$('wakebtn').onclick = wakeNow; $('sleepbtn').onclick = sleepNow;
+$('prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(); });
+$('clear').onclick = () => { cons().innerHTML = ''; countEvents(); };
+function setConsole(open) {
+  $('ccard').classList.toggle('cmin', !open);
+  $('ctoggle').setAttribute('aria-expanded', String(open));
+  $('clabel').textContent = open ? 'Harness console' : 'Harness console (collapsed)';
+  try { localStorage.setItem('consoleOpen', open ? '1' : '0'); } catch (e) {}
+}
+$('ctoggle').onclick = () => setConsole($('ctoggle').getAttribute('aria-expanded') !== 'true');
+try { if (localStorage.getItem('consoleOpen') === '0') setConsole(false); } catch (e) {}
+setInterval(() => { if (run.start && !run.end) renderRun(); }, 500);
+resetStages(); loadSession(); setInterval(loadSession, 4000); setInterval(renderIdle, 1000); readStream();
+</script>
+<script type="module">
+const SRC = `sequenceDiagram
+  autonumber
+  actor You as You (browser)
+  participant UI as Demo UI (Droplet)
+  participant HR as Harness Runtime (agent sandbox)
+  participant INF as Serverless Inference (model)
+  participant AG as Action Gateway
+  participant MCP as MCP server (Droplet)
+  participant DB as Managed PostgreSQL
+
+  You->>UI: Prompt - review ticket 6
+  UI->>HR: Send input (wakes the session if asleep)
+  HR-->>UI: Live event stream (SSE)
+  UI-->>You: Stages and console update
+
+  HR->>INF: Reason about the task
+  INF-->>HR: Call get_ticket
+
+  rect rgba(0, 105, 255, 0.10)
+    Note over HR,DB: Read - policy allow, no DB credential in the sandbox
+    HR->>AG: MCP tool call get_ticket
+    AG->>AG: Check tool selection and policy
+    AG->>MCP: Private connection inside the VPC
+    MCP->>DB: SELECT as role mcp_svc
+    DB-->>MCP: Ticket row
+    MCP-->>AG: Result
+    AG-->>HR: Result
+  end
+
+  HR->>INF: Apply the rubric
+  INF-->>HR: Call update_ticket
+
+  rect rgba(217, 119, 6, 0.14)
+    Note over HR,DB: Write - policy ask, a human decides
+    HR->>AG: MCP tool call update_ticket
+    AG-->>HR: Approval required
+    HR-->>UI: Approval request event
+    UI-->>You: Approve or Reject
+    You->>UI: Decision
+    UI->>HR: Resolve approval
+    alt Approved
+      HR->>AG: Retry the same call
+      AG->>MCP: Private connection
+      MCP->>DB: UPDATE 3 columns only
+      DB-->>MCP: OK
+      MCP-->>AG: Result
+      AG-->>HR: Result
+    else Rejected
+      HR-->>HR: Call denied, agent stops
+    end
+  end
+
+  HR->>INF: Summarise the outcome
+  HR-->>UI: Run complete with cost
+  UI-->>You: All stages done`;
+
+// Resolve a CSS variable (hex, oklch or color-mix) to #rrggbb by painting it on a canvas.
+const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+const cx = cv.getContext('2d', {willReadFrequently: true});
+const probe = document.createElement('span'); probe.style.display = 'none'; document.body.appendChild(probe);
+function hex(name) {
+  probe.style.color = 'var(' + name + ')';
+  const c = getComputedStyle(probe).color;
+  cx.clearRect(0, 0, 1, 1); cx.fillStyle = '#000'; cx.fillStyle = c; cx.fillRect(0, 0, 1, 1);
+  const [r, g, b] = cx.getImageData(0, 0, 1, 1).data;
+  return '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('');
+}
+function mix(a, b, t) {
+  const p = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const A = p(a), B = p(b);
+  return '#' + A.map((v, i) => Math.round(v * (1 - t) + B[i] * t).toString(16).padStart(2, '0')).join('');
+}
+
+let mermaid, n = 0;
+async function draw() {
+  const panel = hex('--panel'), ink = hex('--ink'), muted = hex('--muted'), line = hex('--line');
+  const accent = hex('--accent'), accentText = hex('--accent-text'), warn = hex('--warn'), ok = hex('--ok');
+  const font = getComputedStyle(document.body).fontFamily;
+  mermaid.initialize({
+    startOnLoad: false, theme: 'base', securityLevel: 'strict', fontFamily: font,
+    sequence: {mirrorActors: false, actorMargin: 34, messageMargin: 28, wrap: true, width: 128, useMaxWidth: true},
+    themeVariables: {
+      darkMode: ink > panel, fontFamily: font, fontSize: '13px',
+      background: panel, textColor: ink, lineColor: muted,
+      actorBkg: mix(panel, accent, 0.12), actorBorder: accent, actorTextColor: ink, actorLineColor: line,
+      signalColor: ink, signalTextColor: ink,
+      noteBkgColor: mix(panel, warn, 0.16), noteBorderColor: warn, noteTextColor: ink,
+      activationBkgColor: mix(panel, accent, 0.18), activationBorderColor: accent,
+      labelBoxBkgColor: mix(panel, muted, 0.15), labelBoxBorderColor: muted, labelTextColor: ink,
+      loopTextColor: ink, sequenceNumberColor: panel
+    }
+  });
+  const {svg} = await mermaid.render('flow-svg-' + (++n), SRC);
+  document.getElementById('flow').innerHTML = svg;
+}
+try {
+  mermaid = (await import('https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs')).default;
+  await document.fonts.ready;
+  await draw();
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => draw().catch(() => {}));
+} catch (e) {
+  document.getElementById('flowerr').style.display = 'block';
+}
+</script>
+</body>
+</html>

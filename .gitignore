@@ -1,0 +1,17 @@
+.env
+*.env
+.env.*
+!.env.example
+*.resolved.yaml
+state/
+.terraform/
+*.tfstate*
+# Local-only working files
+PLAN.md
+CLAUDE.md
+scripts/probe_unresolved.sh
+.DS_Store
+__pycache__/
+.venv/
+*.log
+*.sse

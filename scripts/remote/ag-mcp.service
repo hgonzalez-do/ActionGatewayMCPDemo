@@ -1,0 +1,15 @@
+[Unit]
+Description=ag-mcp ticket server
+After=network.target
+
+[Service]
+User=agmcp
+EnvironmentFile=/etc/ag-mcp/env
+ExecStart=/opt/ag-mcp/venv/bin/python /opt/ag-mcp/server.py
+Restart=always
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

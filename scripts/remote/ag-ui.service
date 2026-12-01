@@ -1,0 +1,16 @@
+[Unit]
+Description=ag demo UI
+After=network.target
+
+[Service]
+User=agui
+WorkingDirectory=/opt/ag-ui
+EnvironmentFile=/etc/ag-ui/env
+ExecStart=/opt/ag-ui/venv/bin/uvicorn server:app --host 0.0.0.0 --port 8000
+Restart=always
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

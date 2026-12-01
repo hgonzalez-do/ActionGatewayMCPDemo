@@ -1,0 +1,62 @@
+name: ticket-reviewer
+description: Reviews a support ticket against a rubric and updates it via Action Gateway only
+harness: claude-code
+size: mars-2vcpu-4gb
+# Sleep after 5 idle minutes (default is 15). Paused sessions keep their sandbox and files and stop billing compute.
+idle_timeout: 5m
+
+# Model: DigitalOcean Serverless Inference, Kimi K3 (model ID verified in docs: products/inference/details/models).
+# No key is declared: when HARNESS_INFERENCE_MODEL is set and no key is supplied, doctl asks the platform to mint a
+# DigitalOcean Inference key for the session (verified in docs: reference/doctl/reference/harness-runtime/create).
+# That key is still delivered to the sandbox as HARNESS_INFERENCE_API_KEY, so it is readable there. It is a model
+# key, not a DB credential. No DB secret appears here.
+env:
+  HARNESS_INFERENCE_MODEL: kimi-k3
+
+# Naming any host turns the allowlist on, so everything else is denied. The inference endpoint and the
+# platform hosts (github.com, api.github.com, registry.digitalocean.com) are merged in automatically (verified in docs),
+# which is why this list is just one entry. No vpc_uuid: the sandbox is NOT on the VPC.
+egress:
+  - api.github.com
+
+tools:
+  - do.actions:
+      tools: [ticket-db_get_ticket, ticket-db_list_tickets, ticket-db_find_duplicates, ticket-db_update_ticket, ticket-db_mark_duplicate]
+      preload_tools: [ticket-db_get_ticket, ticket-db_list_tickets, ticket-db_find_duplicates, ticket-db_update_ticket, ticket-db_mark_duplicate]
+
+permissions:
+  default: ask
+  rules:
+    # Meta tools must be allowed under a deny default (verified live: action_invoke was denied without this).
+    - {tool: do.actions/action_search,           action: allow}
+    - {tool: do.actions/action_invoke,           action: allow}
+    - {tool: do.actions/ticket-db_get_ticket,    action: allow}
+    - {tool: do.actions/ticket-db_list_tickets,    action: allow}
+    - {tool: do.actions/ticket-db_find_duplicates, action: allow}
+    - {tool: do.actions/ticket-db_update_ticket,   action: ask}
+    - {tool: do.actions/ticket-db_mark_duplicate,  action: ask}
+    - {tool: bash, action: ask}
+
+skills:
+  - name: ticket-rubric
+    description: "Use when asked to review or triage a support ticket."
+    instructions: |
+      # Ticket review rubric
+      1. Call get_ticket for the requested id.
+      2. Escalate (status=escalated, escalated=true) if priority is high AND hours_waiting > 24.
+      3. Otherwise set status=open, escalated=false.
+      4. Write a one-sentence reviewer_note explaining the decision.
+      5. Call update_ticket once. Never try other tools or direct database access.
+  - name: duplicate-check
+    description: "Use when asked to find, check or clean up duplicate tickets."
+    instructions: |
+      # Duplicate check
+      A ticket is a duplicate only if it is from the SAME customer, describes the SAME problem, and an
+      OLDER ticket (lower id) already covers it. Same wording from a different customer is related, not a
+      duplicate. Same customer with a different problem is not a duplicate.
+      1. For one ticket: call find_duplicates, then read the candidates' subjects and bodies yourself.
+         For the whole queue: call list_tickets, then find_duplicates on tickets that look suspicious.
+      2. For each true duplicate, call mark_duplicate once with the newer id, the older id, and a one-sentence
+         reason. If several older tickets match, link to the OLDEST one (lowest id) that is not itself a
+         duplicate. Never mark the older ticket. Never try to work around a refusal.
+      3. Finish with a short table: ticket, decision (marked, related, not a duplicate), and why.
