@@ -13,10 +13,10 @@ try:
     d=json.load(sys.stdin); d=d.get("configs",d) if isinstance(d,dict) else d
     [print(c["id"]) for c in d if c.get("name")==n or str(c.get("name","")).startswith(n+"-")]
 except Exception: pass' "$SESSION_NAME")
-CONN_IDS=$(curl -fsS "${AUTH[@]}" "$API/v2/action-gateway/connections?provider=ticket-db" 2>/dev/null | python3 -c 'import sys,json
-try: [print(c["id"]) for c in json.load(sys.stdin).get("connections",[]) if c.get("provider")=="ticket-db"]
-except Exception: pass')
-HAS_PROVIDER=$(curl -fsS -o /dev/null -w '%{http_code}' "${AUTH[@]}" "$API/v2/action-gateway/mcp-servers/ticket-db" 2>/dev/null)
+CONN_IDS=$(curl -fsS "${AUTH[@]}" "$API/v2/action-gateway/connections?provider=$PROVIDER" 2>/dev/null | python3 -c 'import sys,json
+try: [print(c["id"]) for c in json.load(sys.stdin).get("connections",[]) if c.get("provider")==sys.argv[1]]
+except Exception: pass' "$PROVIDER")
+HAS_PROVIDER=$(curl -fsS -o /dev/null -w '%{http_code}' "${AUTH[@]}" "$API/v2/action-gateway/mcp-servers/$PROVIDER" 2>/dev/null)
 DROPLET_ID=$(doctl compute droplet list --format ID,Name --no-header | awk -v n="$DROPLET" '$2==n{print $1}')
 DB_ID=$(doctl databases list --format ID,Name --no-header | awk -v n="$DB_NAME" '$2==n{print $1}')
 FW_ID=$(doctl compute firewall list --format ID,Name --no-header | awk -v n="$FIREWALL" '$2==n{print $1}')
@@ -33,11 +33,11 @@ banner "Tearing down the Action Gateway + Harness Runtime database demo" \
   "" \
   "Found in your account:" \
   "  Harness Runtime session  $SESSION_NAME: $HAS_SESSION   Agent Configs: $n_conf" \
-  "  Action Gateway           provider ticket-db: $( [ "$HAS_PROVIDER" = 200 ] && echo yes || echo -)   connections: $n_conn" \
+  "  Action Gateway           provider $PROVIDER: $( [ "$HAS_PROVIDER" = 200 ] && echo yes || echo -)   connections: $n_conn" \
   "  Droplet                  $DROPLET: $(have "$DROPLET_ID")" \
   "  Database                 $DB_NAME: $(have "$DB_ID")" \
   "  Firewall                 $FIREWALL: $(have "$FW_ID")$( [ -n "$FW_KEEP" ] && echo " (exists but not created by deploy.sh: left alone)")" \
-  "  VPC                      $( [ -n "$VPC_ID" ] && echo "ag-demo ($VPC_ID), created by deploy.sh" || echo "none created by deploy.sh (a reused VPC is left alone)")"
+  "  VPC                      $( [ -n "$VPC_ID" ] && echo "$VPC_NAME ($VPC_ID), created by deploy.sh" || echo "none created by deploy.sh (a reused VPC is left alone)")"
 if [ "${1:-}" != "--yes" ]; then
   echo; read -r -p "Delete all of the above? Type 'yes': " ans
   [ "$ans" = "yes" ] || { echo "Aborted. Nothing was deleted."; exit 1; }
@@ -57,13 +57,13 @@ done
 
 # ---------------------------------------------------------------------------------------------------------
 step "Action Gateway registration" \
-  "Removes the private connection and the custom tool provider 'ticket-db', so nothing can reach the MCP server."
+  "Removes the private connection and the custom tool provider '$PROVIDER', so nothing can reach the MCP server."
 for c in $CONN_IDS; do
   curl -fsS -o /dev/null -X DELETE "${AUTH[@]}" "$API/v2/action-gateway/connections/$c" && ok "deleted connection $c"
 done
 if [ "$HAS_PROVIDER" = 200 ]; then
-  curl -fsS -o /dev/null -X DELETE "${AUTH[@]}" "$API/v2/action-gateway/mcp-servers/ticket-db" && ok "deleted tool provider ticket-db"
-else say "no tool provider ticket-db"; fi
+  curl -fsS -o /dev/null -X DELETE "${AUTH[@]}" "$API/v2/action-gateway/mcp-servers/$PROVIDER" && ok "deleted tool provider $PROVIDER"
+else say "no tool provider $PROVIDER"; fi
 
 # ---------------------------------------------------------------------------------------------------------
 step "Droplet, database and firewall" \
@@ -88,7 +88,7 @@ except Exception: print("ok")' "$VPC_ID" "$REGION")
 if [ "$VPC_INFO" = gone ]; then rm -f state/vpc_created; ok "VPC $VPC_ID is already gone"; VPC_ID=""
 elif [ "$VPC_INFO" = default ] || [ "$VPC_INFO" = only ]; then
   # DigitalOcean does not delete a region's default VPC. A VPC costs nothing, so leaving it is harmless.
-  warn "VPC ag-demo is the $( [ "$VPC_INFO" = default ] && echo "default" || echo "only") VPC in $REGION, which DigitalOcean will not delete. It is empty and costs nothing; it is left in place."
+  warn "VPC $VPC_NAME is the $( [ "$VPC_INFO" = default ] && echo "default" || echo "only") VPC in $REGION, which DigitalOcean will not delete. It is empty and costs nothing; it is left in place."
   rm -f state/vpc_created; VPC_ID=""
 fi
 if [ -n "$VPC_ID" ]; then
@@ -103,6 +103,18 @@ if [ -n "$VPC_ID" ]; then
 else say "no VPC created by deploy.sh"; fi
 
 # ---------------------------------------------------------------------------------------------------------
+# The generated SSH key (only if deploy.sh created it) and the project that grouped the assets.
+if [ -f state/ssh_key_created ]; then
+  doctl compute ssh-key delete "$(cat state/ssh_key_created)" --force >/dev/null 2>&1 && ok "deleted SSH key $SSH_KEY_NAME"
+  rm -f state/ssh_key_created "$SSH_KEY_FILE" "$SSH_KEY_FILE.pub"
+fi
+PROJECT_ID=$(doctl projects list --format ID,Name --no-header | awk -v n="$PROJECT_NAME" '$2==n{print $1}')
+if [ -n "$PROJECT_ID" ]; then
+  doctl projects delete "$PROJECT_ID" --force >/dev/null 2>&1 && ok "deleted project $PROJECT_NAME" \
+    || warn "project $PROJECT_NAME is not empty yet (its database may still be deleting); re-run this script in a few minutes"
+fi
+
+# ---------------------------------------------------------------------------------------------------------
 step "Check for leftovers" "Lists anything from the demo that still exists."
 left=""
 doctl compute droplet list --format Name --no-header | grep -qx "$DROPLET" && left="$left Droplet"
@@ -110,6 +122,7 @@ doctl databases list --format Name --no-header | grep -qx "$DB_NAME" && left="$l
 [ -f state/fw_created ] && doctl compute firewall list --format Name --no-header | grep -qx "$FIREWALL" && left="$left firewall"
 session_exists && left="$left session"
 [ -f state/vpc_created ] && left="$left VPC"
-if [ -z "$left" ]; then ok "nothing left. You can delete the empty 'ag-demo' project in the Control Panel."
+doctl projects list --format Name --no-header | grep -qx "$PROJECT_NAME" && left="$left project"
+if [ -z "$left" ]; then rm -f state/demo_name state/known_hosts; ok "nothing left. The next deploy.sh will pick a new demo name."
 else warn "still present:$left (deletes may still be finishing; re-run this script in a few minutes)"; fi
 printf '\n%sTeardown finished in %s.%s\n' "$_B" "$(elapsed)" "$_N"

@@ -274,8 +274,9 @@ function stageForTool(name) {
   const n = shortTool(name);
   if (n === 'Skill') return 'skill';
   if (n === 'ToolSearch') return 'tools';
-  if (n === 'ticket-db_get_ticket' || n === 'ticket-db_list_tickets' || n === 'ticket-db_find_duplicates') return 'read';
-  if (n === 'ticket-db_update_ticket' || n === 'ticket-db_mark_duplicate') return 'update';
+  // The provider prefix is the per-demo name (for example perky-pigeon_get_ticket), so match on the tool suffix.
+  if (/_(get_ticket|list_tickets|find_duplicates)$/.test(n)) return 'read';
+  if (/_(update_ticket|mark_duplicate)$/.test(n)) return 'update';
   return null;
 }
 function advanceDecide(toStage) {

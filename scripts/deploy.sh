@@ -3,13 +3,12 @@
 # firewalls, and the Action Gateway registration. CREATES BILLABLE RESOURCES (about $33/month while running).
 # Safe to re-run: every step reuses what already exists. Secrets are never printed or written to .env.
 set -eEuo pipefail
-STEPS_TOTAL=9
+STEPS_TOTAL=10
+LIB_CREATE_NAME=1   # pick a unique demo name on the first run
 source "$(dirname "$0")/lib.sh"   # loads .env, names, ACTOR_ID and the output helpers
 # Never exit silently: name the failing line and command. BASH_COMMAND is the unexpanded source text,
 # so it shows variable names such as $DOADMIN_DATABASE_URL, never their values.
 trap 'rc=$?; printf "\n  %sFAIL%s  deploy.sh stopped at line %s (exit %s): %s\n        Safe to re-run: ./scripts/deploy.sh picks up where it stopped.\n" "$_R" "$_N" "$LINENO" "$rc" "$BASH_COMMAND" >&2' ERR
-mkdir -p state
-PROJECT_NAME=ag-demo
 
 banner "Deploying the Action Gateway + Harness Runtime database demo" \
   "Region $REGION. Takes about 10 minutes on a first run (mostly the database), about 2 minutes on a re-run." \
@@ -20,6 +19,23 @@ step "Preflight checks" \
   "Confirms tools, token, team access and .env before creating anything, so a problem fails now, not in minute 8."
 "$(dirname "$0")/preflight.sh" >/dev/null || fail "preflight failed: run ./scripts/preflight.sh to see which check"
 ok "tools, token and access look good (actor ID: $ACTOR_ID)"
+say "demo name: $DEMO_NAME. Every asset below is named from it, and teardown removes only assets carrying it."
+
+# ---------------------------------------------------------------------------------------------------------
+step "SSH key" \
+  "Generates a key pair just for this demo and uploads the public half to your account, so the Droplet can be" \
+  "configured over SSH from any machine. The private key stays in state/ (git-ignored). Set SSH_KEY_ID in .env to use a key you already hold instead."
+if [ -n "${SSH_KEY_ID:-}" ]; then reused "SSH key $SSH_KEY_ID (SSH_KEY_ID set in .env; teardown will leave it alone)"
+else
+  if [ ! -f "$SSH_KEY_FILE" ]; then ssh-keygen -q -t ed25519 -N '' -C "$SSH_KEY_NAME" -f "$SSH_KEY_FILE"; chmod 600 "$SSH_KEY_FILE"; fi
+  SSH_KEY_ID=$(doctl compute ssh-key list --format ID,Name --no-header | awk -v n="$SSH_KEY_NAME" '$2==n{print $1}')
+  if [ -n "$SSH_KEY_ID" ]; then reused "SSH key $SSH_KEY_NAME ($SSH_KEY_ID)"
+  else
+    SSH_KEY_ID=$(doctl compute ssh-key import "$SSH_KEY_NAME" --public-key-file "$SSH_KEY_FILE.pub" --format ID --no-header)
+    echo "$SSH_KEY_ID" > state/ssh_key_created   # only when this script created it; teardown deletes only this key
+    created "SSH key $SSH_KEY_NAME ($SSH_KEY_ID)"
+  fi
+fi
 
 # ---------------------------------------------------------------------------------------------------------
 step "DigitalOcean project" \
@@ -35,13 +51,14 @@ step "Private network (VPC)" \
 if [ -n "${VPC_ID:-}" ]; then
   reused "VPC $VPC_ID (VPC_ID set in .env; teardown will leave it alone)"
 else
-  VPC_ID=$(doctl vpcs list --format ID,Name --no-header | awk '$2=="ag-demo"{print $1}')
-  if [ -n "$VPC_ID" ]; then reused "VPC ag-demo ($VPC_ID)"
+  VPC_ID=$(doctl vpcs list --format ID,Name --no-header | awk -v n="$VPC_NAME" '$2==n{print $1}')
+  if [ -n "$VPC_ID" ]; then reused "VPC $VPC_NAME ($VPC_ID)"
   else
-    doctl vpcs create --name ag-demo --region "$REGION" --ip-range 10.20.0.0/24 >/dev/null
-    VPC_ID=$(doctl vpcs list --format ID,Name --no-header | awk '$2=="ag-demo"{print $1}')
+    # No --ip-range: DigitalOcean picks a free range, so this cannot clash with a network the account already has.
+    doctl vpcs create --name "$VPC_NAME" --region "$REGION" >/dev/null
+    VPC_ID=$(doctl vpcs list --format ID,Name --no-header | awk -v n="$VPC_NAME" '$2==n{print $1}')
     echo "$VPC_ID" > state/vpc_created   # only when this script created it; teardown deletes only this VPC
-    created "VPC ag-demo 10.20.0.0/24 ($VPC_ID)"
+    created "VPC $VPC_NAME ($VPC_ID)"
   fi
 fi
 VPC_CIDR=$(doctl vpcs get "$VPC_ID" --format IPRange --no-header)
@@ -159,8 +176,8 @@ done
 
 printf '  ...   waiting for SSH on %s ' "$DROPLET_PUB_IP"
 for i in $(seq 1 30); do
-  if ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new "root@$DROPLET_PUB_IP" true 2>/dev/null; then echo; break; fi
-  [ "$i" = 30 ] && { echo; fail "SSH to $DROPLET_PUB_IP never came up (is SSH_KEY_ID the key loaded on this machine?)"; }
+  if rssh -o BatchMode=yes -o ConnectTimeout=5 "root@$DROPLET_PUB_IP" true 2>/dev/null; then echo; break; fi
+  [ "$i" = 30 ] && { echo; fail "SSH to $DROPLET_PUB_IP never came up (the Droplet may still be booting: re-run deploy.sh; if SSH_KEY_ID is set, is that key loaded in ssh-agent?)"; }
   printf '.'; sleep 10
 done
 ok "SSH is up"
@@ -176,7 +193,7 @@ SSHD="root@$DROPLET_PUB_IP"
 say "installing Python and creating service users (about 1 minute on a new Droplet)"
 # A new Droplet is still running first-boot apt work, which holds the apt lock. Wait for it, wait on the lock,
 # and keep the output so a failure says why (this step used to fail silently and leave a venv without pip).
-ssh -o StrictHostKeyChecking=accept-new "$SSHD" 'set -e; export DEBIAN_FRONTEND=noninteractive; mkdir -p /opt/ag-mcp /opt/ag-ui/static /etc/ag-mcp /etc/ag-ui
+rssh "$SSHD" 'set -e; export DEBIAN_FRONTEND=noninteractive; mkdir -p /opt/ag-mcp /opt/ag-ui/static /etc/ag-mcp /etc/ag-ui
   cloud-init status --wait >/dev/null 2>&1 || true
   apt-get -o DPkg::Lock::Timeout=300 update -qq && apt-get -o DPkg::Lock::Timeout=300 install -y -qq python3-venv
   dpkg -s python3-venv >/dev/null 2>&1 || { echo "python3-venv did not install" >&2; exit 1; }
@@ -184,26 +201,26 @@ ssh -o StrictHostKeyChecking=accept-new "$SSHD" 'set -e; export DEBIAN_FRONTEND=
   id agui  >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin agui' >/dev/null 2>state/apt.err \
   || { tail -5 state/apt.err >&2; fail "could not install python3-venv on the Droplet (see above): re-run deploy.sh, or ssh $SSHD and run apt-get install python3-venv"; }
 say "copying code and env files"
-scp -q mcp-server/server.py mcp-server/requirements.txt "$SSHD:/opt/ag-mcp/"
-scp -q ui/server.py ui/requirements.txt "$SSHD:/opt/ag-ui/"
-scp -q ui/static/index.html "$SSHD:/opt/ag-ui/static/"
+rscp -q mcp-server/server.py mcp-server/requirements.txt "$SSHD:/opt/ag-mcp/"
+rscp -q ui/server.py ui/requirements.txt "$SSHD:/opt/ag-ui/"
+rscp -q ui/static/index.html "$SSHD:/opt/ag-ui/static/"
 ( umask 077; printf 'DATABASE_URL=%s\nPORT=8080\n' "$MCP_SVC_DATABASE_URL" > state/ag-mcp.env
   printf 'DO_TOKEN=%s\nUI_PASSWORD=%s\nSESSION_NAME=%s\n' "$UI_DO_TOKEN" "$UI_PASSWORD" "$SESSION_NAME" > state/ag-ui.env )
-scp -q state/ag-mcp.env "$SSHD:/etc/ag-mcp/env"; scp -q state/ag-ui.env "$SSHD:/etc/ag-ui/env"; rm -f state/ag-mcp.env state/ag-ui.env
+rscp -q state/ag-mcp.env "$SSHD:/etc/ag-mcp/env"; rscp -q state/ag-ui.env "$SSHD:/etc/ag-ui/env"; rm -f state/ag-mcp.env state/ag-ui.env
 unset MCP_SVC_DATABASE_URL UI_DO_TOKEN
-scp -q scripts/remote/ag-mcp.service scripts/remote/ag-ui.service "$SSHD:/etc/systemd/system/"
+rscp -q scripts/remote/ag-mcp.service scripts/remote/ag-ui.service "$SSHD:/etc/systemd/system/"
 say "installing Python packages and starting the services"
-ssh "$SSHD" 'chown agmcp:agmcp /etc/ag-mcp/env && chmod 600 /etc/ag-mcp/env && chown agui:agui /etc/ag-ui/env && chmod 600 /etc/ag-ui/env
+rssh "$SSHD" 'chown agmcp:agmcp /etc/ag-mcp/env && chmod 600 /etc/ag-mcp/env && chown agui:agui /etc/ag-ui/env && chmod 600 /etc/ag-ui/env
 python3 -m venv /opt/ag-mcp/venv && /opt/ag-mcp/venv/bin/pip install -q -r /opt/ag-mcp/requirements.txt
 python3 -m venv /opt/ag-ui/venv && /opt/ag-ui/venv/bin/pip install -q -r /opt/ag-ui/requirements.txt
 systemctl daemon-reload && systemctl enable ag-mcp ag-ui >/dev/null 2>&1 && systemctl restart ag-mcp ag-ui' >/dev/null
-SVC=$(ssh "$SSHD" 'sleep 2; systemctl is-active ag-mcp ag-ui | tr "\n" " "')
+SVC=$(rssh "$SSHD" 'sleep 2; systemctl is-active ag-mcp ag-ui | tr "\n" " "')
 case "$SVC" in "active active "*) ok "ag-mcp (MCP server, :8080) and ag-ui (demo UI, :8000) are running";;
   *) fail "services not running ($SVC): check with ssh $SSHD journalctl -u ag-mcp -u ag-ui";; esac
 
 # ---------------------------------------------------------------------------------------------------------
 step "Register the MCP server in Action Gateway" \
-  "Adds 'ticket-db' as a custom tool provider reached over a private connection into the VPC, then enables" \
+  "Adds '$PROVIDER' as a custom tool provider reached over a private connection into the VPC, then enables" \
   "exactly five tools. The agent will only ever see these tools, never the database or its password."
 # Request shapes verified by a live probe against the API: a private http endpoint needs network.vpc,
 # credential {"none":{}} is accepted, and the provider slug equals serverRef.
@@ -215,46 +232,47 @@ agcall() { # method path body: fails on anything but 2xx, except 409 (already ex
 }
 agget() { curl -fsS -H "Authorization: Bearer $DIGITALOCEAN_TOKEN" "$API$1" 2>/dev/null || true; }
 # If the Droplet was recreated, the registration still points at the old private IP and a re-register returns 409.
-REG_EP=$(agget /v2/action-gateway/mcp-servers/ticket-db | python3 -c 'import sys,json
+REG_EP=$(agget /v2/action-gateway/mcp-servers/$PROVIDER | python3 -c 'import sys,json
 try: d=json.load(sys.stdin); print((d.get("mcp_server") or d.get("mcpServer") or d).get("endpoint",""))
 except Exception: pass')
-CONNS=$(agget "/v2/action-gateway/connections?provider=ticket-db")
+CONNS=$(agget "/v2/action-gateway/connections?provider=$PROVIDER")
 CONN_IDS=$(printf '%s' "$CONNS" | python3 -c 'import sys,json
-try: [print(c["id"]) for c in json.load(sys.stdin).get("connections",[]) if c.get("provider")=="ticket-db"]
-except Exception: pass')
+try: [print(c["id"]) for c in json.load(sys.stdin).get("connections",[]) if c.get("provider")==sys.argv[1]]
+except Exception: pass' "$PROVIDER")
 STALE_CONN=$(printf '%s' "$CONNS" | python3 -c 'import sys,json
 ip=sys.argv[1]
 try:
     for c in json.load(sys.stdin).get("connections",[]):
         hosts=[d.get("host") for d in ((c.get("network") or {}).get("vpc") or {}).get("destinations",[])]
-        if c.get("provider")=="ticket-db" and ip not in hosts: print(c["id"])
-except Exception: pass' "$DROPLET_PRIV_IP")
+        if c.get("provider")==sys.argv[2] and ip not in hosts: print(c["id"])
+except Exception: pass' "$DROPLET_PRIV_IP" "$PROVIDER")
 if { [ -n "$REG_EP" ] && [ "$REG_EP" != "http://$DROPLET_PRIV_IP:8080/mcp" ]; } || [ -n "$STALE_CONN" ]; then
   warn "the existing registration points at an old Droplet IP; deleting it so it can be registered again"
   for c in $CONN_IDS; do curl -fsS -o /dev/null -X DELETE -H "Authorization: Bearer $DIGITALOCEAN_TOKEN" "$API/v2/action-gateway/connections/$c"; done
-  curl -fsS -o /dev/null -X DELETE -H "Authorization: Bearer $DIGITALOCEAN_TOKEN" "$API/v2/action-gateway/mcp-servers/ticket-db" || true
+  curl -fsS -o /dev/null -X DELETE -H "Authorization: Bearer $DIGITALOCEAN_TOKEN" "$API/v2/action-gateway/mcp-servers/$PROVIDER" || true
   sleep 5
 fi
 rc=0; agcall POST /v2/action-gateway/mcp-servers \
-  "{\"serverRef\":\"ticket-db\",\"endpoint\":\"http://$DROPLET_PRIV_IP:8080/mcp\",\"credentialRefSource\":\"none\",\"description\":\"Ticket review tools (demo)\",\"network\":{\"vpc\":{\"vpc_uuid\":\"$VPC_ID\"}}}" || rc=$?
-[ "$rc" = 2 ] && reused "tool provider ticket-db" || created "tool provider ticket-db -> http://$DROPLET_PRIV_IP:8080/mcp (private)"
+  "{\"serverRef\":\"$PROVIDER\",\"endpoint\":\"http://$DROPLET_PRIV_IP:8080/mcp\",\"credentialRefSource\":\"none\",\"description\":\"Ticket review tools (demo)\",\"network\":{\"vpc\":{\"vpc_uuid\":\"$VPC_ID\"}}}" || rc=$?
+[ "$rc" = 2 ] && reused "tool provider $PROVIDER" || created "tool provider $PROVIDER -> http://$DROPLET_PRIV_IP:8080/mcp (private)"
 rc=0; agcall POST /v2/action-gateway/connections \
-  "{\"provider\":\"ticket-db\",\"user_id\":\"$ACTOR_ID\",\"credential\":{\"none\":{}},\"network\":{\"vpc\":{\"vpc_uuid\":\"$VPC_ID\",\"destinations\":[{\"host\":\"$DROPLET_PRIV_IP\",\"port\":8080}]}}}" || rc=$?
+  "{\"provider\":\"$PROVIDER\",\"user_id\":\"$ACTOR_ID\",\"credential\":{\"none\":{}},\"network\":{\"vpc\":{\"vpc_uuid\":\"$VPC_ID\",\"destinations\":[{\"host\":\"$DROPLET_PRIV_IP\",\"port\":8080}]}}}" || rc=$?
 [ "$rc" = 2 ] && reused "private connection for actor $ACTOR_ID" || created "private connection for actor $ACTOR_ID (may reach only $DROPLET_PRIV_IP:8080)"
-agcall POST /v2/action-gateway/mcp-servers/ticket-db/resync "{\"user_id\":\"$ACTOR_ID\"}" || true
+agcall POST /v2/action-gateway/mcp-servers/$PROVIDER/resync "{\"user_id\":\"$ACTOR_ID\"}" || true
 ok "Action Gateway discovered the server's tools"
-agcall PUT /v2/action-gateway/mcp-servers/ticket-db/tools '{"enabledToolSlugs":["ticket-db_get_ticket","ticket-db_list_tickets","ticket-db_find_duplicates","ticket-db_update_ticket","ticket-db_mark_duplicate"]}' || true
+agcall PUT /v2/action-gateway/mcp-servers/$PROVIDER/tools "{\"enabledToolSlugs\":[\"${PROVIDER}_get_ticket\",\"${PROVIDER}_list_tickets\",\"${PROVIDER}_find_duplicates\",\"${PROVIDER}_update_ticket\",\"${PROVIDER}_mark_duplicate\"]}" || true
 ok "enabled 5 tools: reads get_ticket, list_tickets, find_duplicates; writes update_ticket, mark_duplicate"
 rm -f state/ag.out
 
 # ---------------------------------------------------------------------------------------------------------
 step "Group resources and check the agent spec" \
-  "Moves the Droplet and database into the project, and validates spec/ticket-agent.yaml (the agent's model," \
+  "Moves the Droplet and database into the project, and renders and validates the agent spec (the agent's model," \
   "tools, approval rules and skills) before you create a session from it."
 doctl projects resources assign "$PROJECT_ID" --resource "do:droplet:$DROPLET_ID" --resource "do:dbaas:$DB_ID" >/dev/null
 ok "Droplet and database are in project $PROJECT_NAME"
-if doctl harness-runtime validate spec/ticket-agent.yaml >/dev/null 2>&1; then ok "spec/ticket-agent.yaml is valid"
-else warn "spec validation reported a problem: run doctl harness-runtime validate spec/ticket-agent.yaml"; fi
+render_spec
+if doctl harness-runtime validate "$SPEC_FILE" >/dev/null 2>&1; then ok "agent spec is valid ($SPEC_FILE, from spec/ticket-agent.yaml with your demo name filled in)"
+else warn "spec validation reported a problem: run doctl harness-runtime validate $SPEC_FILE"; fi
 
 # ---------------------------------------------------------------------------------------------------------
 printf '\n%sDone in %s.%s ' "$_B$_G" "$(elapsed)" "$_N"
@@ -263,7 +281,7 @@ cat <<EOF
 
 What you have now
   Database     $DB_NAME, $TICKETS tickets, reachable only from the Droplet
-  MCP server   http://$DROPLET_PRIV_IP:8080/mcp  (VPC only, registered in Action Gateway as ticket-db)
+  MCP server   http://$DROPLET_PRIV_IP:8080/mcp  (VPC only, registered in Action Gateway as $PROVIDER)
   Demo UI      http://$DROPLET_PUB_IP:8000  (user: demo, password: UI_PASSWORD in .env; open to $OPERATOR_IP only)
 
 Next steps
@@ -272,10 +290,10 @@ Next steps
 EOF
 if session_exists; then
   echo "  2. The agent session $SESSION_NAME already exists. If you changed the spec, recreate it:"
-  echo "       doctl harness-runtime remove $SESSION_NAME && doctl harness-runtime create --spec spec/ticket-agent.yaml --interactive=false"
+  echo "       doctl harness-runtime remove $SESSION_NAME && doctl harness-runtime create --spec $SPEC_FILE --interactive=false"
 else
   echo "  2. Create the agent session (about 10 seconds):"
-  echo "       doctl harness-runtime create --spec spec/ticket-agent.yaml --interactive=false"
+  echo "       doctl harness-runtime create --spec $SPEC_FILE --interactive=false"
 fi
 cat <<EOF
   3. Open the demo UI: http://$DROPLET_PUB_IP:8000
