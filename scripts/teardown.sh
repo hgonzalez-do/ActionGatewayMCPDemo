@@ -20,6 +20,9 @@ HAS_PROVIDER=$(curl -fsS -o /dev/null -w '%{http_code}' "${AUTH[@]}" "$API/v2/ac
 DROPLET_ID=$(doctl compute droplet list --format ID,Name --no-header | awk -v n="$DROPLET" '$2==n{print $1}')
 DB_ID=$(doctl databases list --format ID,Name --no-header | awk -v n="$DB_NAME" '$2==n{print $1}')
 FW_ID=$(doctl compute firewall list --format ID,Name --no-header | awk -v n="$FIREWALL" '$2==n{print $1}')
+# Only delete a firewall that deploy.sh created. One that already existed (e.g. from an earlier run, or someone
+# else's) is left alone.
+FW_KEEP=""; if [ -n "$FW_ID" ] && [ ! -f state/fw_created ]; then FW_KEEP="$FW_ID"; FW_ID=""; fi
 VPC_ID=$(cat state/vpc_created 2>/dev/null || true)
 n_conf=$(printf '%s' "$CONFIG_IDS" | grep -c . || true); n_conn=$(printf '%s' "$CONN_IDS" | grep -c . || true)
 have() { [ -n "$1" ] && [ "$1" != 0 ] && echo "yes" || echo "-"; }
@@ -33,7 +36,7 @@ banner "Tearing down the Action Gateway + Harness Runtime database demo" \
   "  Action Gateway           provider ticket-db: $( [ "$HAS_PROVIDER" = 200 ] && echo yes || echo -)   connections: $n_conn" \
   "  Droplet                  $DROPLET: $(have "$DROPLET_ID")" \
   "  Database                 $DB_NAME: $(have "$DB_ID")" \
-  "  Firewall                 $FIREWALL: $(have "$FW_ID")" \
+  "  Firewall                 $FIREWALL: $(have "$FW_ID")$( [ -n "$FW_KEEP" ] && echo " (exists but not created by deploy.sh: left alone)")" \
   "  VPC                      $( [ -n "$VPC_ID" ] && echo "ag-demo ($VPC_ID), created by deploy.sh" || echo "none created by deploy.sh (a reused VPC is left alone)")"
 if [ "${1:-}" != "--yes" ]; then
   echo; read -r -p "Delete all of the above? Type 'yes': " ans
@@ -67,7 +70,8 @@ step "Droplet, database and firewall" \
   "These stop billing as soon as they are deleted. DigitalOcean finishes removing them in the background."
 [ -n "$DROPLET_ID" ] && doctl compute droplet delete "$DROPLET_ID" --force && ok "deleting Droplet $DROPLET"
 [ -n "$DB_ID" ] && doctl databases delete "$DB_ID" --force && ok "deleting database $DB_NAME (with all tickets)"
-[ -n "$FW_ID" ] && doctl compute firewall delete "$FW_ID" --force && ok "deleted firewall $FIREWALL"
+[ -n "$FW_ID" ] && doctl compute firewall delete "$FW_ID" --force && rm -f state/fw_created && ok "deleted firewall $FIREWALL"
+[ -n "$FW_KEEP" ] && say "left firewall $FIREWALL alone: deploy.sh did not create it (remove it yourself if it is unused)"
 [ -z "$DROPLET_ID$DB_ID$FW_ID" ] && say "none left"
 
 # ---------------------------------------------------------------------------------------------------------
@@ -103,7 +107,7 @@ step "Check for leftovers" "Lists anything from the demo that still exists."
 left=""
 doctl compute droplet list --format Name --no-header | grep -qx "$DROPLET" && left="$left Droplet"
 doctl databases list --format Name --no-header | grep -qx "$DB_NAME" && left="$left database"
-doctl compute firewall list --format Name --no-header | grep -qx "$FIREWALL" && left="$left firewall"
+[ -f state/fw_created ] && doctl compute firewall list --format Name --no-header | grep -qx "$FIREWALL" && left="$left firewall"
 session_exists && left="$left session"
 [ -f state/vpc_created ] && left="$left VPC"
 if [ -z "$left" ]; then ok "nothing left. You can delete the empty 'ag-demo' project in the Control Panel."

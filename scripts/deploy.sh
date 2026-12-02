@@ -144,6 +144,7 @@ else
     --inbound-rules "protocol:tcp,ports:8080,address:${VPC_CIDR} protocol:tcp,ports:22,address:${OPERATOR_IP}/32" \
     --outbound-rules "protocol:tcp,ports:all,address:0.0.0.0/0 protocol:udp,ports:all,address:0.0.0.0/0" >/dev/null
   created "Droplet firewall $FIREWALL (8080 from $VPC_CIDR only)"
+  echo "$FIREWALL" > state/fw_created   # teardown deletes the firewall only when this script created it
 fi
 # Allow this machine's current IP to SSH and to reach the demo UI. Re-runs add the new IP if it changed.
 FW_ID=$(doctl compute firewall list --format ID,Name --no-header | awk -v n="$FIREWALL" '$2==n{print $1}')
@@ -173,10 +174,15 @@ if ! grep -q '^UI_PASSWORD=' .env; then printf 'UI_PASSWORD=%s\n' "$UI_PASSWORD"
 UI_DO_TOKEN="${UI_DO_TOKEN:-$DIGITALOCEAN_TOKEN}"   # set UI_DO_TOKEN in .env to a narrower token if you have one
 SSHD="root@$DROPLET_PUB_IP"
 say "installing Python and creating service users (about 1 minute on a new Droplet)"
-ssh -o StrictHostKeyChecking=accept-new "$SSHD" 'export DEBIAN_FRONTEND=noninteractive; mkdir -p /opt/ag-mcp /opt/ag-ui/static /etc/ag-mcp /etc/ag-ui
-  apt-get update -qq && apt-get install -y -qq python3-venv
+# A new Droplet is still running first-boot apt work, which holds the apt lock. Wait for it, wait on the lock,
+# and keep the output so a failure says why (this step used to fail silently and leave a venv without pip).
+ssh -o StrictHostKeyChecking=accept-new "$SSHD" 'set -e; export DEBIAN_FRONTEND=noninteractive; mkdir -p /opt/ag-mcp /opt/ag-ui/static /etc/ag-mcp /etc/ag-ui
+  cloud-init status --wait >/dev/null 2>&1 || true
+  apt-get -o DPkg::Lock::Timeout=300 update -qq && apt-get -o DPkg::Lock::Timeout=300 install -y -qq python3-venv
+  dpkg -s python3-venv >/dev/null 2>&1 || { echo "python3-venv did not install" >&2; exit 1; }
   id agmcp >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin agmcp
-  id agui  >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin agui' >/dev/null 2>&1
+  id agui  >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin agui' >/dev/null 2>state/apt.err \
+  || { tail -5 state/apt.err >&2; fail "could not install python3-venv on the Droplet (see above): re-run deploy.sh, or ssh $SSHD and run apt-get install python3-venv"; }
 say "copying code and env files"
 scp -q mcp-server/server.py mcp-server/requirements.txt "$SSHD:/opt/ag-mcp/"
 scp -q ui/server.py ui/requirements.txt "$SSHD:/opt/ag-ui/"

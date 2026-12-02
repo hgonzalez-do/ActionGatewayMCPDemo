@@ -8,6 +8,8 @@ IP=$(droplet_ip public)
 banner "Database least-privilege check" \
   "Connects as mcp_svc, the only database login the MCP server has, and tries five things it must not be able to do." \
   "Every attempt is rolled back, so nothing changes even if one were allowed."
+ssh -o BatchMode=yes -o ConnectTimeout=10 "root@$IP" true 2>/dev/null \
+  || fail "cannot SSH to root@$IP: load the SSH key you gave deploy.sh (ssh-add <keyfile>) and check your IP is allowed (./scripts/allow_ip.sh)"
 OUT=$(ssh -o BatchMode=yes "root@$IP" 'set -a; . /etc/ag-mcp/env; set +a; sudo -u agmcp DATABASE_URL="$DATABASE_URL" /opt/ag-mcp/venv/bin/python -' \
   < scripts/remote/prove_least_privilege.py) || { printf '%s\n' "$OUT"; fail "the database allowed an operation it should refuse (see ALLOWED above)"; }
 printf '%s\n' "$OUT"
