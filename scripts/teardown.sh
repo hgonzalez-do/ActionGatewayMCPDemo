@@ -75,6 +75,19 @@ step "Droplet, database and firewall" \
 [ -z "$DROPLET_ID$DB_ID$FW_ID" ] && say "none left"
 
 # ---------------------------------------------------------------------------------------------------------
+# The generated SSH key (only if deploy.sh created it) and the project that grouped the assets. Done before the VPC,
+# which can stay locked for many minutes and must not hold these up.
+if [ -f state/ssh_key_created ]; then
+  doctl compute ssh-key delete "$(cat state/ssh_key_created)" --force >/dev/null 2>&1 && ok "deleted SSH key $SSH_KEY_NAME"
+  rm -f state/ssh_key_created "$SSH_KEY_FILE" "$SSH_KEY_FILE.pub"
+fi
+PROJECT_ID=$(doctl projects list --format ID,Name --no-header | awk -v n="$PROJECT_NAME" '$2==n{print $1}')
+if [ -n "$PROJECT_ID" ]; then
+  doctl projects delete "$PROJECT_ID" --force >/dev/null 2>&1 && ok "deleted project $PROJECT_NAME" \
+    || warn "project $PROJECT_NAME is not empty yet (its database may still be deleting); re-run this script in a few minutes"
+fi
+
+# ---------------------------------------------------------------------------------------------------------
 step "Private network (VPC)" \
   "A VPC can only be deleted once nothing is attached. It can stay locked for several minutes (in testing, over" \
   "15) after the Droplet and database are gone, so this retries for up to 10 minutes."
@@ -103,17 +116,6 @@ if [ -n "$VPC_ID" ]; then
 else say "no VPC created by deploy.sh"; fi
 
 # ---------------------------------------------------------------------------------------------------------
-# The generated SSH key (only if deploy.sh created it) and the project that grouped the assets.
-if [ -f state/ssh_key_created ]; then
-  doctl compute ssh-key delete "$(cat state/ssh_key_created)" --force >/dev/null 2>&1 && ok "deleted SSH key $SSH_KEY_NAME"
-  rm -f state/ssh_key_created "$SSH_KEY_FILE" "$SSH_KEY_FILE.pub"
-fi
-PROJECT_ID=$(doctl projects list --format ID,Name --no-header | awk -v n="$PROJECT_NAME" '$2==n{print $1}')
-if [ -n "$PROJECT_ID" ]; then
-  doctl projects delete "$PROJECT_ID" --force >/dev/null 2>&1 && ok "deleted project $PROJECT_NAME" \
-    || warn "project $PROJECT_NAME is not empty yet (its database may still be deleting); re-run this script in a few minutes"
-fi
-
 # ---------------------------------------------------------------------------------------------------------
 step "Check for leftovers" "Lists anything from the demo that still exists."
 left=""

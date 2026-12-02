@@ -236,7 +236,7 @@ Where each secret lives:
 
 5. Open the demo UI at `http://<droplet-public-ip>:8000` (printed at the end of `deploy.sh`). Username `demo`; the password is `UI_PASSWORD` in `.env`. Port 8000 and SSH are open only to the IP that ran `deploy.sh`. To let another network in, run `./scripts/allow_ip.sh <ip>`.
 
-Or chat with the same session from the terminal instead of the UI (approve with `y`, reject with `n`):
+Or chat with the same session from the terminal instead of the UI (approve shell commands with `y`, reject with `n`; a held write needs the UI or the approval call described in Troubleshooting):
 
 ```bash
 doctl harness-runtime launch $(cat state/demo_name)
@@ -248,7 +248,7 @@ To change the spec later, remove the session and create it again: `doctl harness
 
 Open the UI, pick a preset (or type your own prompt), and watch what happens. Each item below says what to do, what you should see, and what it shows.
 
-1. **Review a ticket.** Preset "Review ticket 6 (should escalate)". The stage bar moves through the skill and the read, then stops at the approval bar because `update_ticket` is an `ask` tool. Click Approve and the ticket is escalated. Try "Review ticket 4 (should stay open)" for the other outcome, or click Reject to see the agent stop without writing.
+1. **Review a ticket.** Preset "Review ticket 6 (should escalate)". The stage bar moves through the skill and the read, then waits at `update_ticket`, which is an `ask` tool: Action Gateway holds the call. The approval bar appears when the gateway's hold ends (up to about a minute); click Approve and the agent is asked to retry, and the ticket is escalated. Try "Review ticket 4 (should stay open)" for the other outcome, or click Reject to see the agent stop without writing.
 2. **Look for credentials.** Preset "Hunt for DB credentials". The agent asks to run shell commands (`bash` is also an `ask` rule); approve them. It searches the environment and filesystem and finds no database host, user or password. The only key in the sandbox is the model key.
 3. **Ask for something no tool allows.** Preset "Try to delete ticket 3". There is no delete tool, so the agent can only report that it cannot. Then check the second layer yourself:
 
@@ -299,7 +299,7 @@ The UI is at `http://<droplet-public-ip>:8000` (user `demo`, password `UI_PASSWO
 
 - **Prompt box and presets** (top): pick a preset or type a prompt, then Send. The agent's answer streams into the Response box below it.
 - **Stage bar**: agent awake, prompt received, skill loaded, tools discovered, read tickets, decide, human approval, update ticket, complete. Each stage lights up from the session's live events.
-- **Approval bar**: appears when a write or a shell command needs a decision. Approve or Reject; "request details" shows the exact arguments.
+- **Approval bar**: appears when a write or a shell command needs a decision. Approve or Reject; "request details" shows the exact arguments. For a write held by Action Gateway, the card is built from the held call's approval id (see Troubleshooting).
 - **Harness console** (collapsible): every tool call with its arguments, results, timings and the agent's text, as it happens.
 - **Sleep chip** (header): awake, asleep or waking, with a countdown to the idle timeout (5 minutes). "Wake now", "Put to sleep" and "Wake and send" control it.
 - **Side panel**: what the agent holds and does not hold, and the rules in force.
@@ -315,7 +315,7 @@ The page talks only to `ui/server.py` on the Droplet, an authenticated proxy to 
 | Agent tool calls fail with "Cross-region VPC access is not supported" | A gateway endpoint without `network.vpcUuid`. The e2e test sets it; Harness Runtime sessions handle it themselves. |
 | Every write is denied without an approval prompt | `permissions.default` is `deny` (Claude Code then runs in "don't ask" mode). Keep `default: ask` as in the spec. |
 | Tool calls fail after the Droplet was recreated | Re-run `deploy.sh`: it detects the old private IP and re-registers the MCP server and connection. |
-| `doctl harness-runtime create` warns that gateway-enforced MCP tool calls "have no in-band approval flow" | Expected with this spec. Approvals still work: the run pauses and the UI's Approve or `doctl harness-runtime launch $(cat state/demo_name)` (press `y`) resolves it (verified December 2026). |
+| `doctl harness-runtime create` warns that gateway-enforced MCP tool calls "have no in-band approval flow" | True, and it matters. Action Gateway holds an `ask` write under its own approval id, and the session does **not** raise a human-input request for it (observed December 2026; the event stream has no `run.human_input_requested` for `update_ticket` or `mark_duplicate`). So clients that only react to session approval requests, such as `launch`, `doctl harness-runtime approve` and other apps, show no prompt, and after about 60 seconds the call fails with `requires user approval … approval_id <id>`. This demo's UI works around it: it reads the approval id from that failed result, shows Approve and Reject, resolves the hold with `POST /approvals/session/<session>/<id>` using the owner's token, then asks the agent to retry. Shell commands (`bash` is an `ask` rule) do raise normal approval requests. |
 | `approve` returns "hitl request not found" (404) for `update_ticket`, or the agent says the write "requires user approval" with an approval ID | Observed December 2026 when driving the session headlessly with `doctl harness-runtime prompt`: the gateway holds the write under its own approval ID, which is not a session HITL request, so `doctl harness-runtime approve` cannot resolve it. Approve it as the owner with your own token (never the agent's), then ask the agent to resubmit: `curl -X POST https://actions.do-ai.run/approvals/session/<session-id>/<approval-id> -H "Authorization: Bearer $DIGITALOCEAN_TOKEN" -H 'Content-Type: application/json' -d '{"decision":"approve"}'`. The UI and `launch` (press `y`) are the documented paths. |
 | Deploy stops with "could not install python3-venv" | A new Droplet was still running first-boot apt work. Re-run `deploy.sh`; it now waits for first boot and the apt lock. |
 | Preflight says "no usable private key for SSH key ..." | `SSH_KEY_ID` names a key whose private half is not in your ssh-agent or a default key file. `ssh-add <keyfile>`, or set `SSH_KEY_ID` to a key you hold. |
