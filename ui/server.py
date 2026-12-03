@@ -6,9 +6,11 @@ The browser never sees the DigitalOcean token. This process holds it (env DO_TOK
   POST /api/run        send a prompt to the session (POST /v2/agents/sessions/{id}/input)
   GET  /api/stream     Server-Sent Events proxy of GET /v2/agents/sessions/{id}/events
   POST /api/approve    resolve a pending approval (POST /v2/agents/sessions/{id}/hitl/{request_id})
+  POST /api/gateway-approve  resolve an Action Gateway hold (POST {gateway}/approvals/session/{id}/{approval_id})
 All routes require HTTP Basic auth (user "demo", password UI_PASSWORD).
 """
 import os
+import re
 import secrets
 import time
 import uuid
@@ -22,6 +24,8 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 API = os.environ.get("DO_API", "https://api.digitalocean.com")
 TOKEN = os.environ["DO_TOKEN"]
 SESSION_NAME = os.environ.get("SESSION_NAME", "ticket-reviewer")
+# Action Gateway data plane: where a held (policy "ask") tool call is approved or rejected.
+GATEWAY_URL = os.environ.get("GATEWAY_URL", "https://actions.do-ai.run")
 PASSWORD = os.environ["UI_PASSWORD"]
 MAX_PROMPT = 2000
 MIN_RUN_GAP_S = 3.0
@@ -166,3 +170,26 @@ async def stream(request: Request, cursor: str = "", _: None = Depends(auth)):
                     yield line + "\n"
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/gateway-approve")
+async def gateway_approve(request: Request, _: None = Depends(auth)):
+    """Resolve an Action Gateway approval.
+
+    A write with an `ask` policy is held by the gateway under its own approval id. The session does not raise
+    a human-input request for it, so the page cannot show a prompt from the event stream; it reads the approval id
+    from the failed tool result instead and posts the owner's decision here. The token never leaves this process.
+    """
+    body = await request.json()
+    approval_id = (body.get("approval_id") or "").strip()
+    decision = body.get("decision")
+    if not re.fullmatch(r"[0-9a-fA-F-]{8,64}", approval_id) or decision not in ("approve", "reject"):
+        raise HTTPException(400, "need approval_id and decision approve|reject")
+    async with httpx.AsyncClient(timeout=30) as c:
+        s = await find_session(c)
+        r = await c.post(f"{GATEWAY_URL}/approvals/session/{s['session_id']}/{approval_id}",
+                         headers=hdrs({"Content-Type": "application/json"}), json={"decision": decision})
+    if r.status_code >= 300:
+        raise HTTPException(r.status_code, r.text[:300])
+    return {"ok": True, "status": (r.json() or {}).get("status") if r.content else None}
+

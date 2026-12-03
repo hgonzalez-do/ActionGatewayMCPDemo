@@ -274,8 +274,9 @@ function stageForTool(name) {
   const n = shortTool(name);
   if (n === 'Skill') return 'skill';
   if (n === 'ToolSearch') return 'tools';
-  if (n === 'ticket-db_get_ticket' || n === 'ticket-db_list_tickets' || n === 'ticket-db_find_duplicates') return 'read';
-  if (n === 'ticket-db_update_ticket' || n === 'ticket-db_mark_duplicate') return 'update';
+  // The provider prefix is the per-demo name (for example perky-pigeon_get_ticket), so match on the tool suffix.
+  if (/_(get_ticket|list_tickets|find_duplicates)$/.test(n)) return 'read';
+  if (/_(update_ticket|mark_duplicate)$/.test(n)) return 'update';
   return null;
 }
 function advanceDecide(toStage) {
@@ -345,6 +346,10 @@ function handle(type, ev) {
       }
       addLine(ev.timestamp, ok ? 'ok' : 'err', ok ? 'ok' : 'err',
         `<span class="dim">${d.duration_ms != null ? d.duration_ms + ' ms · ' : ''}</span>${esc(summary)}`);
+      // A write held by Action Gateway (policy "ask") is not announced as a session approval request. The failed
+      // tool result carries the approval id, so offer Approve / Reject here.
+      const gm = !ok && /requires (?:user )?approval/i.test(d.summary || '') && /approval_id\s+([0-9a-fA-F-]{8,64})/.exec(d.summary || '');
+      if (gm && caughtUp) gatewayApproval(gm[1], /Tool "([^"]+)"/.exec(d.summary || '')?.[1] || 'a tool', /expires ([0-9T:.\-]+Z)/.exec(d.summary || '')?.[1] || '', sid, ev.timestamp);
       break;
     }
     case 'run.token_delta': {
@@ -409,6 +414,39 @@ function handle(type, ev) {
       break;
     }
   }
+}
+
+function gatewayApproval(id, tool, expires, stageId, ts) {
+  if ($('gw-' + id)) return;
+  run.appr++; renderRun();
+  if (stageId) setStage(stageId, 'waiting', 'waiting for you');
+  setStage('approval', 'waiting', 'waiting for you');
+  const card = document.createElement('div'); card.className = 'approval'; card.id = 'gw-' + id;
+  card.innerHTML = `<strong>Approval required</strong>
+    <div>Action Gateway is holding <b>${esc(tool)}</b> until you decide.${expires ? ' Valid until ' + esc(expires) + '.' : ''}</div>
+    <div class="row"><button class="ok" data-d="approve">Approve</button><button class="bad" data-d="reject">Reject</button>
+    <span class="dim" id="gw-note-${id}"></span></div>`;
+  card.querySelectorAll('button').forEach(b => b.onclick = () => decideGateway(id, b.dataset.d, card));
+  $('approvals').appendChild(card); card.scrollIntoView({block:'nearest'});
+  addLine(ts, 'ask', 'ask', 'approval requested by Action Gateway: <span class="dim">' + esc(tool) + '</span>');
+}
+async function decideGateway(id, decision, card) {
+  card.querySelectorAll('button').forEach(b => b.disabled = true);
+  const note = $('gw-note-' + id);
+  const r = await fetch('/api/gateway-approve', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({approval_id:id, decision})});
+  if (!r.ok) { card.querySelectorAll('button').forEach(b => b.disabled = false); banner('Approval failed: ' + (await r.text()).slice(0, 200)); return; }
+  const approved = decision === 'approve';
+  setStage('approval', approved ? 'done' : 'warn', approved ? 'approved' : 'rejected');
+  card.classList.add('done'); if (note) note.textContent = approved ? 'Approved. Asking the agent to retry…' : 'Rejected.';
+  addLine(null, approved ? 'ok' : 'err', approved ? 'ok' : 'err', `approval ${approved ? 'granted' : 'denied'} <span class="dim">by you</span>`);
+  if (approved) {
+    // The held call already timed out, so the agent has to call the tool again; that call now goes through.
+    for (let i = 0; i < 60 && runActive; i++) await new Promise(res => setTimeout(res, 1000));
+    const keep = $('prompt').value;
+    $('prompt').value = 'I approved the update. Call the same tool again with the same arguments and tell me the result.';
+    await send(); $('prompt').value = keep;
+  }
+  setTimeout(() => card.remove(), 5000);
 }
 
 async function decide(id, decision, card) {
